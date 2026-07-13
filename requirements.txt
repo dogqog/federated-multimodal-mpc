@@ -1,0 +1,26 @@
+# 联邦多模态 MPC 环境依赖
+# 建议在 Linux/WSL2 下安装，Windows 只支持 WSL2 运行 SecretFlow
+
+# SecretFlow - 隐私计算框架
+secretflow==1.4.0b0
+
+# 深度学习框架 (SecretFlow 可选 PyTorch 或 TensorFlow 后端)
+torch>=2.0.0
+torchvision>=0.15.0
+
+# CLIP 多模态编码器
+transformers>=4.30.0
+pillow>=9.0.0
+
+# 数据处理
+numpy==1.23.5
+scikit-learn>=1.2.0
+scipy>=1.10.0
+pandas==1.5.3
+
+# 可视化 & 日志
+matplotlib>=3.7.0
+tqdm>=4.65.0
+
+# 测试
+pytest>=7.0.0

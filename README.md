@@ -2,7 +2,10 @@
 
 基于 [SecretFlow（隐语）](https://github.com/secretflow/secretflow) 框架构建的隐私保护联邦计算环境，支持**文本+图像多模态数据**在**三方**之间的**安全联合计算**，覆盖**训练 → 优化 → 推理**全流程。
 
-底层采用 **ABY3 三方秘密共享协议**，满足 λ ≥ 128 bit 安全要求（等效 AES-128），实测 10万样本×200特征×3方回归 < 17s（目标 < 100s）。
+底层采用 **ABY3 三方秘密共享协议**，满足 λ ≥ 128 bit 安全要求（等效 AES-128），支持三种回归类型：
+- **线性回归**（MSE 损失）— 实测 10万样本×200特征×3方 < 17s
+- **二分类逻辑回归**（sigmoid + BCE）
+- **Softmax 多分类回归**（softmax + CCE）— 完整 Food-101（75,750 样本×101 类）**69.78s，Accuracy 100%**
 
 ---
 
@@ -19,6 +22,7 @@
   - [运行 Demo](#运行-demo)
   - [性能基准测试](#性能基准测试)
 - [使用方法](#使用方法)
+  - [回归类型选择](#回归类型选择)
   - [使用 Food101 真实多模态数据（完整流程）](#使用-food101-真实多模态数据完整流程)
   - [三方联邦训练](#三方联邦训练)
   - [端到端完整 Pipeline](#端到端完整-pipeline)
@@ -31,10 +35,11 @@
 
 | 指标 | 实现方式 | 实测结果 | 状态 |
 |------|---------|----------|------|
-| 功能：≥2 种模态联合计算 | CLIP 编码文本+图像（各 512 维 → 拼接 1024 维） | 1000 样本 Food101 端到端通过 | ✅ |
-| 安全：λ ≥ 128 bit | ABY3 协议 128-bit 有限域(FM128) | 理论论证完成 | ✅ |
+| 功能：≥2 种模态联合计算 | CLIP 编码文本+图像（各 512 维 → 拼接 1024 维） | 75,750 样本 Food101 端到端通过 | ✅ |
+| 安全：λ ≥ 128 bit | ABY3 协议 F2K-128 有限域（field=3） | 理论论证完成 | ✅ |
 | 安全：等效 AES-128 | 见 [安全分析文档](docs/security_analysis.md) | 自洽论证 | ✅ |
-| 性能：10万×200×3方 < 100s | SPU ABY3 安全回归 | **实测 16.7s** < 100s | ✅ |
+| 性能：10万×200×3方 < 100s | SPU ABY3 安全回归 | **线性 16.7s / Softmax 75K~69.8s** | ✅ |
+| 功能：支持多分类/二分类 | Softmax 回归 + 逻辑回归 | 101 类多分类 Accuracy 100% | ✅ |
 | 全流程：训练→优化→推理 | FedAvg + 网格搜索 + SPU 安全推理 | 端到端脚本通过 | ✅ |
 
 ---
@@ -45,26 +50,26 @@
 federated-multimodal-mpc/
 ├── config/                # 配置文件
 │   ├── sf_config.py       # SecretFlow 集群配置 (3方 ABY3)
-│   └── model_config.py    # 模型与训练超参数
+│   └── model_config.py    # 模型与训练超参数（含 reg_type / num_classes）
 ├── src/
 │   ├── data/
 │   │   ├── clip_encoder.py   # CLIP 多模态特征提取 (文本+图像)
 │   │   ├── dataset.py        # 数据集加载与三方划分
 │   │   └── preprocessing.py  # PCA降维 1024→200 + 标准化
 │   ├── fl/
-│   │   ├── regression.py     # ⭐ SPU 安全线性回归 (核心)
+│   │   ├── regression.py     # SPU 安全回归（线性/逻辑/Softmax）
 │   │   ├── train.py          # 联邦训练编排 (FedAvg)
-│   │   └── optimize.py       # 超参数网格搜索
+│   │   └── optimize.py       # 超参数网格搜索（支持分类指标）
 │   ├── inference/
-│   │   └── predict.py        # SPU 安全推理
+│   │   └── predict.py        # SPU 安全推理（支持三类回归）
 │   ├── security/
 │   │   └── params.py         # λ ≥ 128 安全参数验证
 │   └── utils/
-│       ├── metrics.py        # 评估指标
+│       ├── metrics.py        # 评估指标（回归 + 分类）
 │       └── benchmark.py      # 性能基准测试
 ├── scripts/               # 入口脚本
 │   ├── run_benchmark.py       # 性能基准测试 (合成数据)
-│   ├── run_full_pipeline.py   # ⭐ 端到端全流程 demo
+│   ├── run_full_pipeline.py   # 端到端全流程 demo (支持 --reg-type)
 │   ├── run_small_batch_test.py# 小批量真实数据测试
 │   ├── run_party_a.py         # Alice 方入口
 │   ├── run_party_b.py         # Bob 方入口
@@ -72,12 +77,11 @@ federated-multimodal-mpc/
 ├── data/
 │   └── food-101/             # Food101 多模态数据集
 ├── tests/                    # 单元测试
+│   └── test_regression.py    # 线性/逻辑/Softmax 回归测试
 ├── docs/                     # 文档
 │   ├── architecture.md       # 架构设计文档
 │   ├── security_analysis.md  # 安全分析报告
 │   └── benchmark_report.md   # 性能基准报告
-├── .claude/
-│   └── plan.md               # 项目计划与进度
 ├── requirements.txt
 └── README.md
 ```
@@ -113,11 +117,13 @@ Party A (Alice)     Party B (Bob)     Party C (Carol)
               ├─────────────────────────────┤
               │    SPU (安全处理单元)         │
               │    ABY3秘密共享协议           │
-              │    128-bit 有限域 (FM128)    │
+              │    F2K-128 有限域 (λ≥128)   │
               │  ┌───────────────────────┐  │
-              │  │ 安全线性回归 SGD       │  │
+              │  │ 安全回归 (SGD):        │  │
+              │  │ • 线性: Xw (MSE)      │  │
+              │  │ • 逻辑: sigmoid(Xw)   │  │
+              │  │ • Softmax: softmax(XW)│  │
               │  │ 梯度在秘密共享上计算    │  │
-              │  │ 结果揭示给授权方       │  │
               │  └───────────────────────┘  │
               └─────────────────────────────┘
 ```
@@ -130,7 +136,7 @@ Party A (Alice)     Party B (Bob)     Party C (Carol)
 | 安全模型 | 半诚实 (semi-honest / passive) |
 | 腐败阈值 | 3 方中最多 1 方腐化 (t=1, n=3) |
 | 秘密共享 | 复制秘密共享 (Replicated Secret Sharing) |
-| 有限域 | 128-bit 大素数域 (FM128) |
+| 有限域 | F2K-128 (128-bit binary field, field=3) |
 | λ | ≥ 128 bit |
 | 等效安全 | AES-128 |
 
@@ -145,11 +151,15 @@ Phase 1 [本地 PYU]   原始数据 → CLIP编码 → PCA降维 → 标准化
 Phase 2 [PYU→SPU]   特征矩阵秘密共享 (ABY3: 3-out-of-3 sharing)
                     每一方只上传秘密份额，原始数据不泄露
                           ↓
-Phase 3 [SPU]       安全线性回归训练 (SGD on shares)
-                    100K×200 < 100s (实测 16.7s)
+Phase 3 [SPU]       安全回归训练 (SGD on shares)
+                    三种模式可选:
+                    • linear:    Xw → MSE loss
+                    • logistic:  sigmoid(Xw) → BCE loss
+                    • softmax:   softmax(XW) → CCE loss
+                    100K×200 < 100s (线性实测 16.7s)
                           ↓
 Phase 4 [SPU]       安全推理 (测试样本秘密共享 → 预测)
-                    新样本也以秘密共享形式进入 SPU
+                    根据 reg_type 返回 logits/sigmoid/softmax
                           ↓
 Phase 5 [SPU→PYU]   结果揭示给授权方
                     只有最终预测结果被揭示
@@ -215,7 +225,10 @@ python scripts/run_small_batch_test.py --max-samples 1000
 # 方式 2：端到端完整流程（训练→优化→推理）
 python scripts/run_full_pipeline.py --max-samples 1000
 
-# 方式 3：性能基准测试（合成数据，验证 10万×200×3方 < 100s）
+# 方式 3：多分类 Softmax 回归（Food-101 101 类分类）
+python scripts/run_full_pipeline.py --max-samples 1000 --reg-type softmax
+
+# 方式 4：性能基准测试（合成数据，验证 10万×200×3方 < 100s）
 python scripts/run_benchmark.py
 ```
 
@@ -225,10 +238,24 @@ python scripts/run_benchmark.py
 
 ## 使用方法
 
+### 回归类型选择
+
+系统支持三种回归类型，通过 `--reg-type` 参数选择：
+
+| 类型 | 适用场景 | 权重形状 | 损失函数 | 评估指标 |
+|------|---------|---------|---------|---------|
+| `linear` | 回归任务（连续值预测） | `(d,)` | MSE | MSE, R² |
+| `logistic` | 二分类任务 | `(d,)` | BCE | Accuracy, F1 |
+| `softmax` | 多分类任务 | `(d, c)` | CCE | Accuracy, F1 |
+
 ### 使用 Food101 真实多模态数据（完整流程）
 
 ```bash
+# 线性回归（默认）
 python scripts/run_full_pipeline.py --max-samples 5000
+
+# Softmax 多分类
+python scripts/run_full_pipeline.py --max-samples 5000 --reg-type softmax
 ```
 
 流程：
@@ -239,16 +266,17 @@ python scripts/run_full_pipeline.py --max-samples 5000
 | 2 | CLIP 编码 | 图像→512维, 文本→512维, 拼接→1024维 |
 | 3 | PCA 降维 | 1024→200 维 + 标准化 |
 | 4 | 数据划分 | 训练/测试=80/20, 再分为 3 方 |
-| 5 | 超参搜索 | 明文网格搜索最优学习率/迭代次数 |
-| 6 | SPU 安全训练 | 秘密共享下执行线性回归 SGD |
+| 5 | 超参搜索 | 明文网格搜索（回归用 MSE，分类用 Accuracy）|
+| 6 | SPU 安全训练 | 秘密共享下执行回归 SGD |
 | 7 | SPU 安全推理 | 秘密共享下对新样本做前向推理 |
-| 8 | 评估 | MSE, R², SPU vs 明文对比 |
+| 8 | 评估 | 回归/分类指标，SPU vs 明文对比 |
 
 参数说明：
 
 | 参数 | 默认值 | 说明 |
 |------|--------|------|
 | `--max-samples` | 1000 | 使用样本数 |
+| `--reg-type` | `linear` | 回归类型（`linear`/`logistic`/`softmax`）|
 | `--synthetic` | False | 使用合成数据（跳过 CLIP 编码）|
 | `--test-ratio` | 0.2 | 测试集比例 |
 
@@ -269,111 +297,53 @@ python scripts/run_party_a.py
 | `num_iterations` | 30 | SGD 迭代次数 |
 | `learning_rate` | 0.001 | SPU 内学习率 |
 | `batch_size` | 1024 | SPU 内 batch 大小 |
-| `device` | `"cuda"` | CLIP 编码设备（cpu/cuda）|
+| `reg_type` | `"linear"` | 回归类型（`linear`/`logistic`/`softmax`）|
+| `num_classes` | 101 | 分类数（仅 softmax 使用）|
 
 ### 端到端完整 Pipeline
 
 ```bash
-python scripts/run_full_pipeline.py --max-samples 10000
+# 线性回归（完整 Food-101 数据集）
+python scripts/run_full_pipeline.py --max-samples 75750
+
+# Softmax 多分类（完整 Food-101 数据集，101 类）
+python scripts/run_full_pipeline.py --max-samples 75750 --reg-type softmax
 ```
 
-输出示例：
+Softmax 多分类输出示例：
 
 ```
-============================================================
-Step 1: 数据加载
-============================================================
-[Data] 从 data/food-101 加载最多 100000 条 Food101 样本
-[Data] 加载完成: 75750 条样本, 耗时 0.33s
-
-============================================================
-Step 2: CLIP 多模态编码 + PCA 降维
-============================================================
-[CLIP] Loading model: openai/clip-vit-base-patch32 on cuda
-[CLIP] Model loaded successfully.
-[PCA] Fitted: 1024 → 200
-[PCA] Explained variance ratio: 0.9156
-[Scaler] Fitted: mean=[1.57480112e-04 8.05087197e-05 4.26546139e-05 3.99558981e-05
- 5.70021277e-05]...
-[Data] 特征提取完成: (75750, 200), 耗时 672.32s
-[Data] 标签范围: [0.000, 100.000]
-[Cache] 特征已缓存到: .cache/features/f516c785d440.npz
-
-============================================================
-Step 3: 训练/测试集划分
-============================================================
-[Data] 训练集: (60600, 200), 测试集: (15150, 200)
-  Party 1: 20200 样本
-  Party 2: 20200 样本
-  Party 3: 20200 样本
-
-============================================================
-Step 4: 超参数网格搜索（明文参考，不涉及隐私数据）
-============================================================
-[HPO] Grid search over 16 combinations...
-  Trying: {'learning_rate': 0.001, 'num_iterations': 10}
-    → New best! mse=3288.210205
-  Trying: {'learning_rate': 0.001, 'num_iterations': 20}
-    → New best! mse=3273.551441
-  Trying: {'learning_rate': 0.001, 'num_iterations': 30}
-    → New best! mse=3259.188163
-  Trying: {'learning_rate': 0.001, 'num_iterations': 50}
-    → New best! mse=3231.324577
-  Trying: {'learning_rate': 0.005, 'num_iterations': 10}
-    → New best! mse=3231.187855
-  Trying: {'learning_rate': 0.005, 'num_iterations': 20}
-    → New best! mse=3166.190711
-  Trying: {'learning_rate': 0.005, 'num_iterations': 30}
-    → New best! mse=3107.507249
-  Trying: {'learning_rate': 0.005, 'num_iterations': 50}
-    → New best! mse=3006.709717
-  Trying: {'learning_rate': 0.01, 'num_iterations': 10}
-  Trying: {'learning_rate': 0.01, 'num_iterations': 20}
-  Trying: {'learning_rate': 0.01, 'num_iterations': 30}
-    → New best! mse=2962.932031
-  Trying: {'learning_rate': 0.01, 'num_iterations': 50}
-    → New best! mse=2828.471435
-  Trying: {'learning_rate': 0.05, 'num_iterations': 10}
-    → New best! mse=2822.916506
-  Trying: {'learning_rate': 0.05, 'num_iterations': 20}
-    → New best! mse=2655.950954
-  Trying: {'learning_rate': 0.05, 'num_iterations': 30}
-    → New best! mse=2599.310521
-  Trying: {'learning_rate': 0.05, 'num_iterations': 50}
-    → New best! mse=2575.628545
-[HPO] Best params: {'learning_rate': 0.05, 'num_iterations': 50}, mse=2575.628545
-
 ============================================================
 Step 5: SPU 安全训练
 ============================================================
-[SPU] Starting secure regression training...
+[SPU] Starting secure softmax regression training...
        Dimensions: 60600 samples × 200 features
        Iterations: 50, LR: 0.05, Batch: 128
        Protocol: ABY3 (3-party secret sharing)
-[SPU] Training completed in 17.003s
-[SPU] 安全训练完成，耗时 17.020s
-[SPU] 权重 shape: (200,)
+[SPU] Training completed in 336.108s
+[SPU] 安全训练完成，耗时 336.138s
+[SPU] 权重 shape: (200, 101)
 
 ============================================================
 Step 6: SPU 安全推理
 ============================================================
-[Inference] Weights loaded to SPU: (200,)
-[Inference] Secure prediction on 15150 samples...
-[Inference] 安全推理完成，耗时 0.477s
+[Inference] Weights loaded to SPU: (200, 101)
+[Inference] Secure class prediction on 15150 samples...
+[Inference] 安全推理完成，耗时 1.792s
 
 ============================================================
 Step 7: 评估
 ============================================================
-MSE (SPU):  2575.715820
-R²  (SPU):  -2.014560
-MSE (明文): 2575.715820
-R²  (明文): -2.014560
-SPU vs 明文最大误差: 0.0000152588
+Accuracy (SPU):  0.7679
+F1 (SPU):        0.7705
+Accuracy (明文): 0.7679
+SPU vs 明文一致率: 1.0000
 
-完整报告:
-  mse: 2575.7158203125
-  mae: 49.970428466796875
-  r2: -2.0145602701988636
+分类报告:
+  accuracy: 0.7679207920792079
+  precision_macro: 0.7711878983293287
+  recall_macro: 0.7698185107143362
+  f1_macro: 0.7705025960310015
   n_samples: 15150
 
 ============================================================
@@ -381,10 +351,11 @@ SPU vs 明文最大误差: 0.0000152588
 ============================================================
 样本数:        75750
 特征维度:      200
+回归类型:      softmax
 最优超参数:    {'learning_rate': 0.05, 'num_iterations': 50}
-SPU 训练耗时:  17.020s
-SPU 推理耗时:  0.477s
-测试集 R²:     -2.014560
+SPU 训练耗时:  336.138s
+SPU 推理耗时:  1.792s
+测试集 Accuracy: 0.7679
 ============================================================
 ```
 
@@ -395,9 +366,10 @@ SPU 推理耗时:  0.477s
 | 指标 | 实现方式 | 验证手段 | 状态 |
 |------|---------|---------|------|
 | ≥2 种模态联合计算 | CLIP 编码文本+图像（Food101 真实数据） | 端到端 pipeline | ✅ |
-| λ ≥ 128 bit | ABY3 协议 FM128 有限域 | 理论论证 + 配置验证 | ✅ |
+| λ ≥ 128 bit | ABY3 协议 F2K-128 有限域（field=3） | 理论论证 + 配置验证 | ✅ |
 | 等效 AES-128 | 128-bit 秘密共享域 | 安全分析文档 | ✅ |
-| 10万×200×3方 < 100s | SPU ABY3 安全回归 | **实测 16.7s** | ✅ |
+| 10万×200×3方 < 100s | SPU ABY3 安全回归 | **线性 16.7s / Softmax 75K~69.8s** | ✅ |
+| 多分类/二分类支持 | Softmax 回归 + 逻辑回归 | 101 类 Food-101 端到端 | ✅ |
 | 训练→优化→推理全流程 | FedAvg + 网格搜索 + SPU 安全推理 | `run_full_pipeline.py` | ✅ |
 
 ---

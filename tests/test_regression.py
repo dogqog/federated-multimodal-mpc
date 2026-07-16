@@ -24,13 +24,123 @@ def spu():
     return get_spu_device()
 
 
-def generate_test_data(n_samples=500, n_features=20, noise=0.1, seed=42):
-    """生成小规模测试数据"""
+def generate_binary_classification_data(n_samples=500, n_features=20, noise=0.1, seed=42):
+    """生成二分类测试数据（返回明文 numpy 数组）"""
     rng = np.random.RandomState(seed)
     X = rng.randn(n_samples, n_features)
     w_true = rng.randn(n_features) / np.sqrt(n_features)
-    y = X @ w_true + noise * rng.randn(n_samples)
+    logits = X @ w_true
+    probs = 1.0 / (1.0 + np.exp(-logits))
+    y = (probs > 0.5 + noise * (rng.rand(n_samples) - 0.5)).astype(np.int32)
     return X, y, w_true
+
+
+def generate_multiclass_data(n_samples=500, n_features=20, n_classes=10, seed=42):
+    """生成多分类测试数据（返回明文 numpy 数组）"""
+    rng = np.random.RandomState(seed)
+    W = rng.randn(n_features, n_classes) / np.sqrt(n_features)
+    X = rng.randn(n_samples, n_features)
+    logits = X @ W
+    y = np.argmax(logits, axis=1).astype(np.int32)
+    return X, y, W
+
+
+class TestBackwardCompatibility:
+    """向后兼容性测试：确保 reg_type 参数不破坏现有行为"""
+
+    def test_linear_regression_default(self, spu):
+        """默认 reg_type='linear' 行为与之前一致"""
+        X, y, _ = generate_test_data(n_samples=200, n_features=10)
+
+        X_spu, y_spu = upload_to_spu(spu, X, y)
+
+        # 旧风格：无 reg_type 参数
+        trainer_old = SPURegressionTrainer(spu)
+        w_old = trainer_old.train(
+            X_spu, y_spu, learning_rate=0.01, num_iterations=50,
+        )
+
+        # 新风格：显式 reg_type="linear"
+        trainer_new = SPURegressionTrainer(spu, reg_type="linear")
+        w_new = trainer_new.train(
+            X_spu, y_spu, learning_rate=0.01, num_iterations=50,
+        )
+
+        np.testing.assert_array_almost_equal(w_old, w_new, decimal=10)
+
+
+class TestBinaryLogisticRegression:
+    """二分类逻辑回归测试"""
+
+    def test_logistic_converge(self, spu):
+        """测试逻辑回归收敛"""
+        X, y, _ = generate_binary_classification_data(n_samples=200, n_features=10)
+
+        # 直接传入明文数据，train() 内部会上传到 SPU
+        trainer = SPURegressionTrainer(spu, reg_type="logistic")
+        weights = trainer.train(
+            X, y, learning_rate=0.01, num_iterations=100,
+        )
+
+        assert weights.shape == (10,), f"Expected (10,), got {weights.shape}"
+
+        # 检查准确率 > 0.8
+        y_pred = (X @ weights > 0).astype(np.int32)
+        acc = np.mean(y_pred == y)
+        assert acc > 0.8, f"Logistic accuracy {acc} < 0.8"
+
+    def test_logistic_reproducibility(self, spu):
+        """测试逻辑回归可复现性"""
+        X, y, _ = generate_binary_classification_data(n_samples=100, n_features=5)
+
+        trainer1 = SPURegressionTrainer(spu, reg_type="logistic")
+        w1 = trainer1.train(
+            X, y, learning_rate=0.01, num_iterations=50,
+        )
+
+        trainer2 = SPURegressionTrainer(spu, reg_type="logistic")
+        w2 = trainer2.train(
+            X, y, learning_rate=0.01, num_iterations=50,
+        )
+
+        # 零初始化，权重应完全一致
+        np.testing.assert_array_almost_equal(w1, w2, decimal=10)
+
+
+class TestSoftmaxRegression:
+    """Softmax 多分类回归测试"""
+
+    def test_softmax_converge(self, spu):
+        """测试 softmax 回归收敛"""
+        X, y, _ = generate_multiclass_data(n_samples=300, n_features=15, n_classes=5)
+
+        trainer = SPURegressionTrainer(spu, reg_type="softmax")
+        weights = trainer.train(
+            X, y, learning_rate=0.01, num_iterations=100, num_classes=5,
+        )
+
+        assert weights.shape == (15, 5), f"Expected (15, 5), got {weights.shape}"
+
+        # 检查准确率 > 0.8
+        y_pred = np.argmax(X @ weights, axis=1)
+        acc = np.mean(y_pred == y)
+        assert acc > 0.8, f"Softmax accuracy {acc} < 0.8"
+
+    def test_softmax_reproducibility(self, spu):
+        """测试 softmax 回归可复现性"""
+        X, y, _ = generate_multiclass_data(n_samples=100, n_features=5, n_classes=4)
+
+        trainer1 = SPURegressionTrainer(spu, reg_type="softmax")
+        w1 = trainer1.train(
+            X, y, learning_rate=0.01, num_iterations=50, num_classes=4,
+        )
+
+        trainer2 = SPURegressionTrainer(spu, reg_type="softmax")
+        w2 = trainer2.train(
+            X, y, learning_rate=0.01, num_iterations=50, num_classes=4,
+        )
+
+        np.testing.assert_array_almost_equal(w1, w2, decimal=10)
 
 
 def upload_to_spu(spu, X, y):

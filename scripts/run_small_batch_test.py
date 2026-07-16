@@ -17,7 +17,7 @@ import sys
 import time
 import argparse
 import numpy as np
-from sklearn.linear_model import LinearRegression
+from sklearn.linear_model import LinearRegression, LogisticRegression
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -25,7 +25,7 @@ from config.sf_config import init_secretflow, get_spu_device
 from src.data.dataset import load_food101_sample
 from src.data.preprocessing import FeaturePreprocessor
 from src.fl.regression import SPURegressionTrainer
-from src.utils.metrics import mean_squared_error, r2_score
+from src.utils.metrics import mean_squared_error, r2_score, accuracy_score, f1_score
 
 
 def main():
@@ -41,6 +41,13 @@ def main():
         type=str,
         default="cpu",
         help="CLIP 运行设备（cpu 或 cuda）",
+    )
+    parser.add_argument(
+        "--reg-type",
+        type=str,
+        default="linear",
+        choices=["linear", "logistic", "softmax"],
+        help="回归类型: linear（默认）, logistic（二分类）, softmax（多分类）",
     )
     args = parser.parse_args()
 
@@ -94,7 +101,7 @@ def main():
     print(f"      各方样本数: {[len(d) for d in party_datasets]}")
 
     # 5. SPU 安全回归训练
-    print("\n[5/6] SPU 安全线性回归训练...")
+    print(f"\n[5/6] SPU 安全 {args.reg_type} 回归训练...")
     init_secretflow()
     spu = get_spu_device()
 
@@ -121,56 +128,94 @@ def main():
         party_data.append((X_party, y_party))
 
     X_combined = np.vstack([X for X, _ in party_data])
-    y_combined = np.hstack([y for _, y in party_data])
+    if args.reg_type in ("logistic", "softmax"):
+        y_combined = np.hstack([y for _, y in party_data]).astype(np.int32)
+    else:
+        y_combined = np.hstack([y for _, y in party_data])
 
-    # 标签归一化到 [-1, 1]，更适合线性回归
-    y_mean = y_combined.mean()
-    y_std = y_combined.std()
-    y_normalized = (y_combined - y_mean) / (y_std + 1e-10)
+    if args.reg_type == "linear":
+        # 标签归一化到 [-1, 1]，更适合线性回归
+        y_mean = y_combined.mean()
+        y_std = y_combined.std()
+        y_normalized = (y_combined - y_mean) / (y_std + 1e-10)
+    else:
+        y_normalized = y_combined
 
-    trainer = SPURegressionTrainer(spu)
+    trainer = SPURegressionTrainer(spu, reg_type=args.reg_type)
 
     t0 = time.time()
     weights_spu = trainer.train(
         X_combined,
         y_normalized,
-        learning_rate=0.05,
-        num_iterations=500,
+        learning_rate=0.05 if args.reg_type == "linear" else 0.01,
+        num_iterations=500 if args.reg_type == "linear" else 200,
         batch_size=256,
     )
     elapsed_spu = time.time() - t0
     print(f"      SPU 训练完成, 耗时: {elapsed_spu:.2f}s")
 
     # 6. 明文 sklearn 对比
-    print("\n[6/6] 明文 sklearn 对比...")
-    model_plain = LinearRegression()
-    model_plain.fit(X_combined, y_normalized)
-    weights_plain = model_plain.coef_
+    print(f"\n[6/6] 明文 sklearn 对比...")
+    if args.reg_type in ("logistic", "softmax"):
+        from sklearn.linear_model import LogisticRegression
+        from src.utils.metrics import accuracy_score, f1_score
 
-    # 计算权重差异
-    weight_diff = np.linalg.norm(weights_spu - weights_plain)
-    weight_rel_diff = weight_diff / (np.linalg.norm(weights_plain) + 1e-10)
+        solver = "multinomial" if args.reg_type == "softmax" else "liblinear"
+        model_plain = LogisticRegression(
+            multi_class="multinomial" if args.reg_type == "softmax" else "auto",
+            solver="lbfgs" if args.reg_type == "softmax" else "liblinear",
+            max_iter=500,
+        )
+        model_plain.fit(X_combined, y_normalized)
 
-    # 预测对比（在归一化空间）
-    y_pred_spu = X_combined @ weights_spu
-    y_pred_plain = X_combined @ weights_plain
+        if args.reg_type == "softmax":
+            y_pred_spu = np.argmax(X_combined @ weights_spu, axis=1)
+            y_pred_plain = model_plain.predict(X_combined)
+        else:
+            y_pred_spu = ((1.0 / (1.0 + np.exp(-X_combined @ weights_spu))) > 0.5).astype(np.int32)
+            y_pred_plain = model_plain.predict(X_combined)
 
-    mse_spu = mean_squared_error(y_normalized, y_pred_spu)
-    mse_plain = mean_squared_error(y_normalized, y_pred_plain)
-    r2_spu = r2_score(y_normalized, y_pred_spu)
-    r2_plain = r2_score(y_normalized, y_pred_plain)
+        spu_acc = accuracy_score(y_normalized, y_pred_spu)
+        plain_acc = accuracy_score(y_normalized, y_pred_plain)
+        spu_f1 = f1_score(y_normalized, y_pred_spu, average="macro")
+        plain_f1 = f1_score(y_normalized, y_pred_plain, average="macro")
 
-    print("\n" + "=" * 60)
-    print("结果对比")
-    print("=" * 60)
-    print(f"权重 L2 误差:      {weight_diff:.6f}")
-    print(f"权重相对误差:      {weight_rel_diff:.6f}")
-    print(f"SPU  MSE:          {mse_spu:.6f}")
-    print(f"明文 MSE:          {mse_plain:.6f}")
-    print(f"SPU  R²:           {r2_spu:.6f}")
-    print(f"明文 R²:           {r2_plain:.6f}")
-    print(f"SPU 训练耗时:      {elapsed_spu:.2f}s")
-    print("=" * 60)
+        print("\n" + "=" * 60)
+        print("结果对比")
+        print("=" * 60)
+        print(f"SPU Accuracy:  {spu_acc:.4f}")
+        print(f"明文 Accuracy: {plain_acc:.4f}")
+        print(f"SPU F1:        {spu_f1:.4f}")
+        print(f"明文 F1:       {plain_f1:.4f}")
+        print(f"SPU 训练耗时:  {elapsed_spu:.2f}s")
+        print("=" * 60)
+    else:
+        model_plain = LinearRegression()
+        model_plain.fit(X_combined, y_normalized)
+        weights_plain = model_plain.coef_
+
+        weight_diff = np.linalg.norm(weights_spu - weights_plain)
+        weight_rel_diff = weight_diff / (np.linalg.norm(weights_plain) + 1e-10)
+
+        y_pred_spu = X_combined @ weights_spu
+        y_pred_plain = X_combined @ weights_plain
+
+        mse_spu = mean_squared_error(y_normalized, y_pred_spu)
+        mse_plain = mean_squared_error(y_normalized, y_pred_plain)
+        r2_spu = r2_score(y_normalized, y_pred_spu)
+        r2_plain = r2_score(y_normalized, y_pred_plain)
+
+        print("\n" + "=" * 60)
+        print("结果对比")
+        print("=" * 60)
+        print(f"权重 L2 误差:      {weight_diff:.6f}")
+        print(f"权重相对误差:      {weight_rel_diff:.6f}")
+        print(f"SPU  MSE:          {mse_spu:.6f}")
+        print(f"明文 MSE:          {mse_plain:.6f}")
+        print(f"SPU  R²:           {r2_spu:.6f}")
+        print(f"明文 R²:           {r2_plain:.6f}")
+        print(f"SPU 训练耗时:      {elapsed_spu:.2f}s")
+        print("=" * 60)
 
 
 if __name__ == "__main__":

@@ -57,6 +57,8 @@ class SPURegressionConfig:
     learning_rate: float = 0.001   # SPU 内学习率
     batch_size: int = 1024         # SPU 内 batch 大小
     test_size: float = 0.2         # 测试集比例
+    reg_type: str = "linear"       # 回归类型: "linear" | "logistic" | "softmax"
+    num_classes: int = 101         # 分类数（仅 reg_type="softmax" 时使用）
 
 
 # ============================================================

@@ -4,6 +4,11 @@
 
 本系统是一个基于 **SecretFlow（隐语）** 框架构建的隐私保护联邦计算环境，支持**文本+图像多模态数据**在**三方**之间的**安全联合计算**，覆盖**训练 → 优化 → 推理**全流程。
 
+内置三种回归/分类模型：
+- **线性回归**（Linear Regression）：连续值预测，MSE 损失
+- **二分类逻辑回归**（Logistic Regression）：sigmoid + BCE 损失
+- **Softmax 多分类回归**（Softmax Regression）：softmax + CCE 损失
+
 ---
 
 ## 2. 系统架构概览
@@ -35,8 +40,11 @@
 │         │        SPU (安全处理单元)               │             │
 │         │     ABY3 — 三方秘密共享协议            │             │
 │         │  ┌────────────────────────────────┐   │             │
-│         │  │  安全线性回归 (SGD on shares)   │   │             │
-│         │  │  安全推理 (forward on shares)   │   │             │
+│         │  │  安全回归 (SGD on shares):     │   │             │
+│         │  │  • linear:    Xw → MSE loss   │   │             │
+│         │  │  • logistic:  sigmoid→BCE     │   │             │
+│         │  │  • softmax:   softmax→CCE     │   │             │
+│         │  │  安全推理 (forward on shares)  │   │             │
 │         │  └────────────────────────────────┘   │             │
 │         └───────────────────────────────────────┘             │
 └──────────────────────────────────────────────────────────────┘
@@ -63,7 +71,8 @@
 #### SPU — 安全设备
 
 - 接收各方的秘密共享数据
-- 在密文（秘密共享）状态下执行线性回归训练
+- 在密文（秘密共享）状态下执行回归训练
+- 支持三种回归类型（通过 `reg_type` 参数切换）
 - 训练结束后才揭示结果
 
 ### 3.2 CLIP 多模态编码器
@@ -81,14 +90,20 @@
 - **方法**: sklearn.decomposition.PCA
 - **标准化**: sklearn.preprocessing.StandardScaler
 
-### 3.4 SPU 安全线性回归
+### 3.4 SPU 安全回归
+
+三种回归类型的梯度形式高度统一，均为 `(1/n) * X^T @ (prediction - target)`：
+
+| 类型 | prediction | target | 权重形状 | 损失函数 |
+|------|-----------|--------|---------|---------|
+| 线性回归 | Xw | y | (d,) | MSE |
+| 二分类逻辑回归 | sigmoid(Xw) | y (0/1) | (d,) | BCE |
+| Softmax 多分类 | softmax(XW) | onehot(y) | (d, c) | CCE |
+
+核心实现：
 
 - **算法**: 全批量梯度下降
-- **损失函数**: MSE (均方误差)
 - **梯度计算**: 在秘密共享值上安全计算
-  - `prediction = X @ w`（秘密共享下矩阵乘法）
-  - `gradient = Xᵀ @ (prediction - y) / n`
-  - `w = w - lr * gradient`
 - **迭代**: `jax.lax.fori_loop` 无分支循环
 - **揭示**: `sf.reveal()` 安全揭示最终权重
 
@@ -96,14 +111,14 @@
 
 - **方法**: 网格搜索（明文参考数据）
 - **搜索空间**: 学习率 × 迭代次数（16 组合）
-- **评估指标**: MSE / R²
+- **评估指标**: MSE / R²（回归）/ Accuracy / F1（分类）
 - **定位**: 明文侧完成，不涉及隐私数据
 
 ### 3.6 安全推理引擎
 
 - **模式 1**: 纯安全推理（特征+权重均在 SPU）
 - **模式 2**: 明文推理（本地快速预测）
-- **前向**: `y_pred = X @ w`（秘密共享下）
+- **前向**: 根据 `reg_type` 返回 logits / sigmoid / softmax / argmax
 
 ---
 
@@ -142,13 +157,17 @@
 输入: 秘密共享的特征矩阵 X 和标签 y
 过程:
   1. 明文侧合并三方数据（在 SPU 外）
-  2. 初始化权重（随机种子由指定方提供）
-  3. 循环迭代（使用 jax.lax.fori_loop）:
-     a. 计算预测: pred = X @ w
-     b. 计算误差: error = pred - y
+  2. 初始化权重（线性：随机；逻辑/Softmax：零）
+  3. 分类标签转为 int32 后上传
+  4. 循环迭代（使用 jax.lax.fori_loop）:
+     a. 根据 reg_type 计算预测:
+        linear:   pred = X @ w
+        logistic: pred = sigmoid(X @ w)
+        softmax:  pred = softmax(X @ W)
+     b. 计算误差: error = pred - target
      c. 计算梯度: grad = X.T @ error / n
      d. 更新权重: w = w - lr * grad
-  4. 收敛后输出最终权重（秘密共享形式）
+  5. 收敛后输出最终权重（秘密共享形式）
 输出: 秘密共享的训练权重
 安全: 梯度在共享值上计算，不揭示原始数据
 ```
@@ -160,9 +179,12 @@
 过程:
   1. 新样本特征上传到 SPU（秘密共享）
   2. 权重加载到 SPU（秘密共享）
-  3. SPU 内计算: y_pred = X_new @ w
+  3. SPU 内计算:
+     linear:   y_pred = X @ w
+     logistic: y_pred = sigmoid(X @ w)
+     softmax:  y_pred = softmax(X @ W)
   4. 揭示预测结果
-输出: 明文预测值
+输出: 明文预测值（或离散类别）
 安全: 新样本原始特征不泄露
 ```
 
@@ -179,7 +201,7 @@
 | 腐败阈值 | 最多 1 方（t=1, n=3）|
 | 安全模型 | 半诚实 (semi-honest) |
 | 秘密共享 | 复制秘密共享 (Replicated Secret Sharing) |
-| 有限域 | 128-bit (FM128) |
+| 有限域 | F2K-128 (128-bit binary field, field=3) |
 | 安全参数 λ | ≥ 128 bit |
 
 ### 5.2 数据隐私保证
@@ -214,7 +236,7 @@
 | 文件 | 管理内容 |
 |------|---------|
 | `sf_config.py` | SecretFlow 集群、三方参与方、SPU 协议 |
-| `model_config.py` | CLIP 参数、PCA 参数、训练超参数、基准测试参数 |
+| `model_config.py` | CLIP 参数、PCA 参数、训练超参数（含 reg_type/num_classes）、基准测试参数 |
 
 ---
 
@@ -230,14 +252,14 @@ scripts/ (入口)
   │   ├── dataset.py         # 依赖: config
   │   └── preprocessing.py   # 依赖: clip_encoder, dataset
   ├── src/fl/ (联邦学习)
-  │   ├── regression.py      # 依赖: config, SPU
+  │   ├── regression.py      # 依赖: config, SPU (核心: 三种回归SGD)
   │   ├── train.py           # 依赖: regression
-  │   └── optimize.py        # 依赖: config
+  │   └── optimize.py        # 依赖: config, metrics
   ├── src/inference/ (推理)
-  │   └── predict.py         # 依赖: config, SPU
+  │   └── predict.py         # 依赖: config, SPU (支持三类回归)
   ├── src/security/ (安全)
   │   └── params.py          # 无外部依赖（纯分析）
   └── src/utils/ (工具)
-      ├── metrics.py         # 无外部依赖
+      ├── metrics.py         # 回归+分类指标
       └── benchmark.py       # 依赖: regression, preprocessing
 ```

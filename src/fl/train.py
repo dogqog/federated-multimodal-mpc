@@ -37,9 +37,10 @@ class FederatedTrainer:
         各方原始数据以秘密共享形式上链，不离开本方节点。
     """
 
-    def __init__(self, spu: Optional[SPU] = None):
+    def __init__(self, spu: Optional[SPU] = None, reg_type: str = "linear"):
         self.spu = spu or get_spu_device()
-        self.trainer = SPURegressionTrainer(self.spu)
+        self.reg_type = reg_type
+        self.trainer = SPURegressionTrainer(self.spu, reg_type=reg_type)
         self._party_data: List[Tuple[np.ndarray, np.ndarray]] = []
 
     def add_party_data(self, party: str, X: np.ndarray, y: np.ndarray):
@@ -87,6 +88,7 @@ class FederatedTrainer:
 def run_federated_training(
     party_data: List[Tuple[np.ndarray, np.ndarray]],
     spu: Optional[SPU] = None,
+    reg_type: str = "linear",
 ) -> Tuple[np.ndarray, float]:
     """
     联邦训练入口。
@@ -94,6 +96,7 @@ def run_federated_training(
     Args:
         party_data: [(X_1, y_1), (X_2, y_2), (X_3, y_3)] 各方数据列表
         spu: SPU 设备
+        reg_type: 回归类型 ("linear" | "logistic" | "softmax")
 
     Returns:
         (weights, training_time)
@@ -102,7 +105,7 @@ def run_federated_training(
     init_secretflow()
     spu = spu or get_spu_device()
 
-    trainer = FederatedTrainer(spu)
+    trainer = FederatedTrainer(spu, reg_type=reg_type)
     for i, (X, y) in enumerate(party_data):
         trainer.add_party_data(PARTIES[i], X, y)
 

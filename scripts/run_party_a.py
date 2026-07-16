@@ -58,6 +58,7 @@ def main():
     weights, training_time = run_federated_training(
         party_data=party_data,
         spu=spu,
+        reg_type="linear",
     )
 
     # 5. 输出结果

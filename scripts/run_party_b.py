@@ -33,6 +33,7 @@ def main():
     weights, training_time = run_federated_training(
         party_data=party_data,
         spu=spu,
+        reg_type="linear",
     )
 
     party_index = {"alice": 0, "bob": 1, "carol": 2}[party]

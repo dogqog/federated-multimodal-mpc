@@ -5,7 +5,7 @@
 覆盖：数据加载 → CLIP 编码 → PCA → 超参优化 → SPU 安全训练 → SPU 安全推理 → 评估
 
 使用方式:
-    python scripts/run_full_pipeline.py [--max-samples 1000]
+    python scripts/run_full_pipeline.py [--max-samples 1000] [--reg-type linear]
 """
 
 import os
@@ -57,6 +57,13 @@ def parse_args():
         "--no-cache",
         action="store_true",
         help="禁用特征缓存，强制重新编码",
+    )
+    parser.add_argument(
+        "--reg-type",
+        type=str,
+        default="linear",
+        choices=["linear", "logistic", "softmax"],
+        help="回归类型: linear（默认）, logistic（二分类）, softmax（多分类）",
     )
     return parser.parse_args()
 
@@ -183,21 +190,35 @@ def main():
     print("Step 4: 超参数网格搜索（明文参考，不涉及隐私数据）")
     print("=" * 60)
     param_grid = default_param_grid()
+
+    if args.reg_type == "softmax":
+        from src.fl.optimize import sklearn_softmax_regression
+        train_fn = sklearn_softmax_regression
+        hpo_metric = "accuracy"
+    elif args.reg_type == "logistic":
+        from src.fl.optimize import sklearn_logistic_regression
+        train_fn = sklearn_logistic_regression
+        hpo_metric = "accuracy"
+    else:
+        train_fn = sklearn_linear_regression
+        hpo_metric = "mse"
+
     best_params, best_score = grid_search(
         param_grid=param_grid,
-        train_fn=sklearn_linear_regression,
+        train_fn=train_fn,
         X_train=X_train,
         y_train=y_train,
         X_val=X_test,
         y_val=y_test,
-        metric="mse",
+        metric=hpo_metric,
+        reg_type=args.reg_type,
     )
 
     # ========== Step 5: SPU 安全训练 ==========
     print("\n" + "=" * 60)
     print("Step 5: SPU 安全训练")
     print("=" * 60)
-    trainer = SPURegressionTrainer(spu=spu)
+    trainer = SPURegressionTrainer(spu=spu, reg_type=args.reg_type)
     t0 = time.time()
     # 明文侧拼接三方数据（实际部署中各方数据通过 PYU 进入 SPU）
     X_train_combined = np.vstack(parties_X)
@@ -217,28 +238,45 @@ def main():
     print("\n" + "=" * 60)
     print("Step 6: SPU 安全推理")
     print("=" * 60)
-    engine = SPUInferenceEngine(spu=spu)
+    engine = SPUInferenceEngine(spu=spu, reg_type=args.reg_type)
     engine.load_weights_secure(weights)
     t0 = time.time()
-    y_pred_spu = engine.predict_secure(X_test)
+    if args.reg_type in ("logistic", "softmax"):
+        y_pred_spu = engine.predict_class_secure(X_test)
+        y_test_int = y_test.astype(np.int32)
+    else:
+        y_pred_spu = engine.predict_secure(X_test)
     infer_time = time.time() - t0
     print(f"[Inference] 安全推理完成，耗时 {infer_time:.3f}s")
 
     # 明文推理对比
-    y_pred_local = engine.predict_local(X_test, weights)
+    if args.reg_type in ("logistic", "softmax"):
+        y_pred_local = engine.predict_class_local(X_test, weights)
+    else:
+        y_pred_local = engine.predict_local(X_test, weights)
 
     # ========== Step 7: 评估 ==========
     print("\n" + "=" * 60)
     print("Step 7: 评估")
     print("=" * 60)
-    print(f"MSE (SPU):  {mean_squared_error(y_test, y_pred_spu):.6f}")
-    print(f"R²  (SPU):  {r2_score(y_test, y_pred_spu):.6f}")
-    print(f"MSE (明文): {mean_squared_error(y_test, y_pred_local):.6f}")
-    print(f"R²  (明文): {r2_score(y_test, y_pred_local):.6f}")
-    print(f"SPU vs 明文最大误差: {np.max(np.abs(y_pred_spu - y_pred_local)):.10f}")
-    print("\n完整报告:")
-    for k, v in regression_report(y_test, y_pred_spu).items():
-        print(f"  {k}: {v}")
+    if args.reg_type in ("logistic", "softmax"):
+        from src.utils.metrics import accuracy_score, f1_score, classification_report
+        print(f"Accuracy (SPU):  {accuracy_score(y_test_int, y_pred_spu):.4f}")
+        print(f"F1 (SPU):        {f1_score(y_test_int, y_pred_spu):.4f}")
+        print(f"Accuracy (明文): {accuracy_score(y_test_int, y_pred_local):.4f}")
+        print(f"SPU vs 明文一致率: {np.mean(y_pred_spu == y_pred_local):.4f}")
+        print("\n分类报告:")
+        for k, v in classification_report(y_test_int, y_pred_spu).items():
+            print(f"  {k}: {v}")
+    else:
+        print(f"MSE (SPU):  {mean_squared_error(y_test, y_pred_spu):.6f}")
+        print(f"R²  (SPU):  {r2_score(y_test, y_pred_spu):.6f}")
+        print(f"MSE (明文): {mean_squared_error(y_test, y_pred_local):.6f}")
+        print(f"R²  (明文): {r2_score(y_test, y_pred_local):.6f}")
+        print(f"SPU vs 明文最大误差: {np.max(np.abs(y_pred_spu - y_pred_local)):.10f}")
+        print("\n完整报告:")
+        for k, v in regression_report(y_test, y_pred_spu).items():
+            print(f"  {k}: {v}")
 
     # ========== 总结 ==========
     print("\n" + "=" * 60)
@@ -246,10 +284,15 @@ def main():
     print("=" * 60)
     print(f"样本数:        {X.shape[0]}")
     print(f"特征维度:      {X.shape[1]}")
+    print(f"回归类型:      {args.reg_type}")
     print(f"最优超参数:    {best_params}")
     print(f"SPU 训练耗时:  {train_time:.3f}s")
     print(f"SPU 推理耗时:  {infer_time:.3f}s")
-    print(f"测试集 R²:     {r2_score(y_test, y_pred_spu):.6f}")
+    if args.reg_type in ("logistic", "softmax"):
+        from src.utils.metrics import accuracy_score
+        print(f"测试集 Accuracy: {accuracy_score(y_test_int, y_pred_spu):.4f}")
+    else:
+        print(f"测试集 R²:     {r2_score(y_test, y_pred_spu):.6f}")
     print("=" * 60)
 
 

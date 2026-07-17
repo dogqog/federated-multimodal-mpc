@@ -148,8 +148,8 @@ def main():
         X_combined,
         y_normalized,
         learning_rate=0.05 if args.reg_type == "linear" else 0.01,
-        num_iterations=500 if args.reg_type == "linear" else 200,
-        batch_size=256,
+        num_epochs=50 if args.reg_type == "linear" else 10,
+        batch_size=512 if args.reg_type in ("softmax", "logistic") else 256,
     )
     elapsed_spu = time.time() - t0
     print(f"      SPU 训练完成, 耗时: {elapsed_spu:.2f}s")

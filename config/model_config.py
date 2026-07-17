@@ -37,9 +37,9 @@ class DimReductionConfig:
 class FederatedConfig:
     """联邦学习参数"""
     num_parties: int = 3          # 参与方数
-    num_epochs: int = 20          # 联邦训练轮数
+    num_epochs: int = 10          # 联邦训练轮数
     local_epochs: int = 1         # 每轮本地训练 epoch 数
-    batch_size: int = 128         # 本地 batch 大小
+    batch_size: int = 256         # 本地 batch 大小
     learning_rate: float = 0.01   # 学习率
     # 聚合策略
     aggregation: str = "fed_avg"  # "fed_avg" | "secure_aggregation"
@@ -53,9 +53,9 @@ class SPURegressionConfig:
     """SPU 秘密共享回归训练参数"""
     num_samples: int = 100_000     # 总样本数 (10万)
     num_features: int = 200        # 特征维度 (与技术指标一致)
-    num_iterations: int = 30       # SGD 迭代次数
-    learning_rate: float = 0.001   # SPU 内学习率
-    batch_size: int = 1024         # SPU 内 batch 大小
+    num_epochs: int = 5            # Mini-Batch SGD epoch 数
+    learning_rate: float = 0.01    # SPU 内学习率
+    batch_size: int = 512          # Mini-Batch 大小
     test_size: float = 0.2         # 测试集比例
     reg_type: str = "linear"       # 回归类型: "linear" | "logistic" | "softmax"
     num_classes: int = 101         # 分类数（仅 reg_type="softmax" 时使用）

@@ -114,7 +114,7 @@ def default_param_grid() -> Dict[str, List]:
     """默认超参数搜索空间"""
     return {
         "learning_rate": [1e-3, 5e-3, 1e-2, 5e-2],
-        "num_iterations": [10, 20, 30, 50],
+        "num_epochs": [3, 5, 10],
     }
 
 
@@ -122,22 +122,28 @@ def sklearn_linear_regression(
     X: np.ndarray, y: np.ndarray, **kwargs
 ) -> np.ndarray:
     """
-    明文线性回归（numpy 实现，用于超参数搜索中的参考评估）。
+    明文线性回归（Mini-Batch SGD，用于超参数搜索中的参考评估）。
 
     与 MPC 版本计算相同的损失函数：
-        loss = (1/2n) * ||X @ w - y||²
+        loss = (1/(2*batch_size)) * ||Xb @ w - yb||²
     """
     lr = kwargs.get("learning_rate", 0.01)
-    n_iter = kwargs.get("num_iterations", 30)
+    n_epochs = kwargs.get("num_epochs", 5)
+    batch_size = kwargs.get("batch_size", 512)
 
     n_features = X.shape[1]
+    n_samples = X.shape[0]
     w = np.random.RandomState(42).randn(n_features) / np.sqrt(n_features)
+    n_batches = n_samples // batch_size
 
-    for _ in range(n_iter):
-        pred = X @ w
-        error = pred - y
-        grad = X.T @ error / X.shape[0]
-        w = w - lr * grad
+    for _ in range(n_epochs):
+        indices = np.random.RandomState(42).permutation(n_samples)
+        for i in range(n_batches):
+            batch_idx = indices[i * batch_size : (i + 1) * batch_size]
+            Xb = X[batch_idx]
+            yb = y[batch_idx]
+            grad = Xb.T @ (Xb @ w - yb) / Xb.shape[0]
+            w = w - lr * grad
 
     return w
 
@@ -146,22 +152,29 @@ def sklearn_logistic_regression(
     X: np.ndarray, y: np.ndarray, **kwargs
 ) -> np.ndarray:
     """
-    明文二分类逻辑回归（numpy 实现，用于超参数搜索中的参考评估）。
+    明文二分类逻辑回归（Mini-Batch SGD，用于超参数搜索中的参考评估）。
 
     使用 sigmoid + 二分类交叉熵。
     """
     lr = kwargs.get("learning_rate", 0.01)
-    n_iter = kwargs.get("num_iterations", 30)
+    n_epochs = kwargs.get("num_epochs", 5)
+    batch_size = kwargs.get("batch_size", 512)
 
     n_features = X.shape[1]
+    n_samples = X.shape[0]
     w = np.zeros(n_features, dtype=np.float64)
+    n_batches = n_samples // batch_size
 
-    for _ in range(n_iter):
-        logits = X @ w
-        probs = 1.0 / (1.0 + np.exp(-np.clip(logits, -100, 100)))
-        error = probs - y
-        grad = X.T @ error / X.shape[0]
-        w = w - lr * grad
+    for _ in range(n_epochs):
+        indices = np.random.RandomState(42).permutation(n_samples)
+        for i in range(n_batches):
+            batch_idx = indices[i * batch_size : (i + 1) * batch_size]
+            Xb = X[batch_idx]
+            yb = y[batch_idx]
+            logits = Xb @ w
+            probs = 1.0 / (1.0 + np.exp(-np.clip(logits, -100, 100)))
+            grad = Xb.T @ (probs - yb) / Xb.shape[0]
+            w = w - lr * grad
 
     return w
 
@@ -170,27 +183,32 @@ def sklearn_softmax_regression(
     X: np.ndarray, y: np.ndarray, **kwargs
 ) -> np.ndarray:
     """
-    明文 Softmax 多分类回归（numpy 实现，用于超参数搜索中的参考评估）。
+    明文 Softmax 多分类回归（Mini-Batch SGD，用于超参数搜索中的参考评估）。
 
     使用 softmax + 多分类交叉熵。
     """
     lr = kwargs.get("learning_rate", 0.01)
-    n_iter = kwargs.get("num_iterations", 30)
+    n_epochs = kwargs.get("num_epochs", 5)
+    batch_size = kwargs.get("batch_size", 512)
     n_classes = kwargs.get("num_classes", 101)
 
     n_features = X.shape[1]
+    n_samples = X.shape[0]
     W = np.zeros((n_features, n_classes), dtype=np.float64)
-    y_int = y.astype(np.int32)
-    y_onehot = np.eye(n_classes)[y_int]
+    n_batches = n_samples // batch_size
 
-    for _ in range(n_iter):
-        logits = X @ W
-        # 数值稳定的 softmax
-        logits_shifted = logits - logits.max(axis=1, keepdims=True)
-        exp_logits = np.exp(logits_shifted)
-        probs = exp_logits / exp_logits.sum(axis=1, keepdims=True)
-        error = probs - y_onehot
-        grad = X.T @ error / X.shape[0]
-        W = W - lr * grad
+    for _ in range(n_epochs):
+        indices = np.random.RandomState(42).permutation(n_samples)
+        for i in range(n_batches):
+            batch_idx = indices[i * batch_size : (i + 1) * batch_size]
+            Xb = X[batch_idx]
+            yb = y[batch_idx]
+            yb_onehot = np.eye(n_classes)[yb.astype(np.int32)]
+            logits = Xb @ W
+            logits_shifted = logits - logits.max(axis=1, keepdims=True)
+            exp_logits = np.exp(logits_shifted)
+            probs = exp_logits / exp_logits.sum(axis=1, keepdims=True)
+            grad = Xb.T @ (probs - yb_onehot) / Xb.shape[0]
+            W = W - lr * grad
 
     return W

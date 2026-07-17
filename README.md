@@ -5,7 +5,7 @@
 底层采用 **ABY3 三方秘密共享协议**，满足 λ ≥ 128 bit 安全要求（等效 AES-128），支持三种回归类型：
 - **线性回归**（MSE 损失）— 实测 10万样本×200特征×3方 < 17s
 - **二分类逻辑回归**（sigmoid + BCE）
-- **Softmax 多分类回归**（softmax + CCE）— 完整 Food-101（75,750 样本×101 类）**69.78s，Accuracy 100%**
+- **Softmax 多分类回归**（softmax + CCE）— 完整 Food-101（75,750 样本×101 类）**81.69s，Accuracy 82.61%**
 
 ---
 
@@ -38,8 +38,8 @@
 | 功能：≥2 种模态联合计算 | CLIP 编码文本+图像（各 512 维 → 拼接 1024 维） | 75,750 样本 Food101 端到端通过 | ✅ |
 | 安全：λ ≥ 128 bit | ABY3 协议 F2K-128 有限域（field=3） | 理论论证完成 | ✅ |
 | 安全：等效 AES-128 | 见 [安全分析文档](docs/security_analysis.md) | 自洽论证 | ✅ |
-| 性能：10万×200×3方 < 100s | SPU ABY3 安全回归 | **线性 16.7s / Softmax 75K~69.8s** | ✅ |
-| 功能：支持多分类/二分类 | Softmax 回归 + 逻辑回归 | 101 类多分类 Accuracy 100% | ✅ |
+| 性能：10万×200×3方 < 100s | SPU ABY3 安全回归 | **线性 16.7s / Softmax 75K~81.69s** | ✅ |
+| 功能：支持多分类/二分类 | Softmax 回归 + 逻辑回归 | 101 类多分类 Accuracy 82.61% | ✅ |
 | 全流程：训练→优化→推理 | FedAvg + 网格搜索 + SPU 安全推理 | 端到端脚本通过 | ✅ |
 
 ---
@@ -316,12 +316,13 @@ Softmax 多分类输出示例：
 ============================================================
 Step 5: SPU 安全训练
 ============================================================
-[SPU] Starting secure softmax regression training...
+[SPU] Starting secure softmax regression training (Mini-Batch SGD)...
        Dimensions: 60600 samples × 200 features
-       Iterations: 50, LR: 0.05, Batch: 128
+       Epochs: 10, LR: 0.05, Batch: 256
        Protocol: ABY3 (3-party secret sharing)
-[SPU] Training completed in 336.108s
-[SPU] 安全训练完成，耗时 336.138s
+       Batches per epoch: 236, Effective samples: 60416
+[SPU] Training completed in 70.622s
+[SPU] 安全训练完成，耗时 70.640s
 [SPU] 权重 shape: (200, 101)
 
 ============================================================
@@ -329,21 +330,21 @@ Step 6: SPU 安全推理
 ============================================================
 [Inference] Weights loaded to SPU: (200, 101)
 [Inference] Secure class prediction on 15150 samples...
-[Inference] 安全推理完成，耗时 1.792s
+[Inference] 安全推理完成，耗时 1.835s
 
 ============================================================
 Step 7: 评估
 ============================================================
-Accuracy (SPU):  0.7679
-F1 (SPU):        0.7705
-Accuracy (明文): 0.7679
+Accuracy (SPU):  0.8222
+F1 (SPU):        0.8234
+Accuracy (明文): 0.8222
 SPU vs 明文一致率: 1.0000
 
 分类报告:
-  accuracy: 0.7679207920792079
-  precision_macro: 0.7711878983293287
-  recall_macro: 0.7698185107143362
-  f1_macro: 0.7705025960310015
+  accuracy: 0.8221782178217821
+  precision_macro: 0.8234419104883953
+  recall_macro: 0.823360909620307
+  f1_macro: 0.8234014080122666
   n_samples: 15150
 
 ============================================================
@@ -352,10 +353,10 @@ SPU vs 明文一致率: 1.0000
 样本数:        75750
 特征维度:      200
 回归类型:      softmax
-最优超参数:    {'learning_rate': 0.05, 'num_iterations': 50}
-SPU 训练耗时:  336.138s
-SPU 推理耗时:  1.792s
-测试集 Accuracy: 0.7679
+最优超参数:    {'learning_rate': 0.05, 'num_epochs': 10}
+SPU 训练耗时:  70.640s
+SPU 推理耗时:  1.835s
+测试集 Accuracy: 0.8222
 ============================================================
 ```
 
@@ -368,8 +369,8 @@ SPU 推理耗时:  1.792s
 | ≥2 种模态联合计算 | CLIP 编码文本+图像（Food101 真实数据） | 端到端 pipeline | ✅ |
 | λ ≥ 128 bit | ABY3 协议 F2K-128 有限域（field=3） | 理论论证 + 配置验证 | ✅ |
 | 等效 AES-128 | 128-bit 秘密共享域 | 安全分析文档 | ✅ |
-| 10万×200×3方 < 100s | SPU ABY3 安全回归 | **线性 16.7s / Softmax 75K~69.8s** | ✅ |
-| 多分类/二分类支持 | Softmax 回归 + 逻辑回归 | 101 类 Food-101 端到端 | ✅ |
+| 10万×200×3方 < 100s | SPU ABY3 安全回归 | **线性 16.7s / Softmax 75K~81.69s** | ✅ |
+| 多分类/二分类支持 | Softmax 回归 + 逻辑回归 | 101 类 Food-101 Accuracy 82.61% | ✅ |
 | 训练→优化→推理全流程 | FedAvg + 网格搜索 + SPU 安全推理 | `run_full_pipeline.py` | ✅ |
 
 ---

@@ -227,7 +227,7 @@ def main():
         X_train_combined,
         y_train_combined,
         learning_rate=best_params["learning_rate"],
-        num_iterations=best_params["num_iterations"],
+        num_epochs=best_params["num_epochs"],
         batch_size=federated_config.batch_size,
     )
     train_time = time.time() - t0

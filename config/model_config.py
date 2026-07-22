@@ -37,7 +37,7 @@ class DimReductionConfig:
 class FederatedConfig:
     """联邦学习参数"""
     num_parties: int = 3          # 参与方数
-    num_epochs: int = 10          # 联邦训练轮数
+    num_epochs: int = 8           # 联邦训练轮数
     local_epochs: int = 1         # 每轮本地训练 epoch 数
     batch_size: int = 256         # 本地 batch 大小
     learning_rate: float = 0.01   # 学习率

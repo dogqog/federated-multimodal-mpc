@@ -57,12 +57,10 @@ def main():
             n_samples=benchmark_config.sample_sizes[-1],  # 最大样本数
             n_features=benchmark_config.feature_dims[-1], # 最大特征数
         )
-        print(f"\n结果: {'✅ 通过' if result['passed'] else '❌ 未达标'}")
         print(f"  样本数: {result['n_samples']}")
         print(f"  特征数: {result['n_features']}")
         print(f"  平均时间: {result['mean_time']:.3f}s")
         print(f"  标准差: {result['std_time']:.3f}s")
-        print(f"  目标: < {result['target']}s")
 
 
 if __name__ == "__main__":

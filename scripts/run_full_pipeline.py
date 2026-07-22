@@ -220,12 +220,10 @@ def main():
     print("=" * 60)
     trainer = SPURegressionTrainer(spu=spu, reg_type=args.reg_type)
     t0 = time.time()
-    # 明文侧拼接三方数据（实际部署中各方数据通过 PYU 进入 SPU）
-    X_train_combined = np.vstack(parties_X)
-    y_train_combined = np.concatenate(parties_y)
-    weights = trainer.train(
-        X_train_combined,
-        y_train_combined,
+    # 安全拼接：各方数据通过 PYU→SPU 秘密共享后，在 SPU 内拼接（聚合器看不到明文）
+    weights = trainer.train_from_parties(
+        parties_X,
+        parties_y,
         learning_rate=best_params["learning_rate"],
         num_epochs=best_params["num_epochs"],
         batch_size=federated_config.batch_size,

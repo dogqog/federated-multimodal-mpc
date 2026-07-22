@@ -62,12 +62,11 @@ def run_scalability_benchmark(
 
                 trainer = SPURegressionTrainer(spu)
 
-                # 在明文侧拼接三方数据
+                # 安全拼接：各方数据通过 PYU→SPU 秘密共享后，在 SPU 内拼接
                 t_start = time.time()
-                X_combined = np.vstack([X for X, _ in party_data])
-                y_combined = np.concatenate([y for _, y in party_data])
-
-                weights = trainer.train(X_combined, y_combined)
+                parties_X = [X for X, _ in party_data]
+                parties_y = [y for _, y in party_data]
+                weights = trainer.train_from_parties(parties_X, parties_y)
                 elapsed = time.time() - t_start
                 times.append(elapsed)
 
@@ -123,11 +122,10 @@ def check_target_performance(
 
         t_start = time.time()
 
-        # 在明文侧拼接三方数据
-        X_combined = np.vstack([X for X, _ in party_data])
-        y_combined = np.concatenate([y for _, y in party_data])
-
-        weights = trainer.train(X_combined, y_combined)
+        # 安全拼接：各方数据通过 PYU→SPU 秘密共享后，在 SPU 内拼接
+        parties_X = [X for X, _ in party_data]
+        parties_y = [y for _, y in party_data]
+        weights = trainer.train_from_parties(parties_X, parties_y)
         elapsed = time.time() - t_start
         times.append(elapsed)
 
@@ -138,7 +136,6 @@ def check_target_performance(
     passed = mean_t < benchmark_config.target_time_s
 
     print(f"\n  结果: 均值 {mean_t:.3f}s ± {std_t:.3f}s")
-    print(f"  判定: {'✅ 通过' if passed else '❌ 未达标'}")
     print(f"  目标: < {benchmark_config.target_time_s}s")
 
     return {

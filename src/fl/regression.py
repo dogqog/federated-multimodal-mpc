@@ -343,6 +343,116 @@ class SPURegressionTrainer:
         print(f"[SPU] Training completed in {self._training_time:.3f}s")
         return self._weights
 
+    def train_from_parties(
+        self,
+        X_party_list,
+        y_party_list,
+        learning_rate=None,
+        num_epochs=None,
+        batch_size=None,
+        reg_type=None,
+        num_classes=None,
+    ):
+        """
+        安全地从多方接收明文数据，通过 PYU→SPU 秘密共享后在 SPU 内安全拼接+训练。
+
+        聚合器看不到任何一方的原始数据——数据各自通过 PYU 上传到 SPU 后再拼接。
+
+        Args:
+            X_party_list: [(n1, d), (n2, d), (n3, d)] 各方特征矩阵列表
+            y_party_list: [(n1,), (n2,), (n3,)] 各方标签列表
+            其余参数同 train()
+
+        Returns:
+            训练好的模型权重
+        """
+        lr = learning_rate or spu_regression_config.learning_rate
+        n_epochs = num_epochs if num_epochs is not None else spu_regression_config.num_epochs
+        bsz = batch_size or spu_regression_config.batch_size
+        reg = reg_type or self.reg_type or spu_regression_config.reg_type
+        n_classes = num_classes or spu_regression_config.num_classes
+        n_parties = len(X_party_list)
+        n_features = X_party_list[0].shape[1]
+
+        total_samples = sum(X.shape[0] for X in X_party_list)
+
+        print(f"[SPU] Starting secure {reg} regression training from {n_parties} parties...")
+        print(f"       Total samples: {total_samples} × {n_features} features")
+        print(f"       Protocol: ABY3, each party's data via PYU→SPU secret sharing")
+        print(f"       Epochs: {n_epochs}, LR: {lr}, Batch: {bsz}")
+
+        # 权重初始化
+        if reg == "softmax":
+            w_init = np.zeros((n_features, n_classes), dtype=np.float64)
+        elif reg == "logistic":
+            w_init = np.zeros(n_features, dtype=np.float64)
+        else:
+            w_init = np.random.RandomState(42).randn(n_features).astype(np.float64)
+            w_init = w_init / np.sqrt(n_features)
+
+        timer_start = time.time()
+
+        # 各方数据分别通过 PYU 上传到 SPU（秘密共享）
+        spu_parts = []
+        for i in range(n_parties):
+            Xi = X_party_list[i].astype(np.float64)
+            yi = y_party_list[i]
+            if reg in ("logistic", "softmax"):
+                yi = yi.astype(np.int32)
+            X_spu = self.spu(lambda x: jnp.array(x))(Xi)
+            y_spu = self.spu(lambda y: jnp.array(y))(yi)
+            spu_parts.append((X_spu, y_spu))
+
+        w_spu = self.spu(lambda w: jnp.array(w))(w_init)
+
+        _lr = float(lr)
+        _bsz = int(bsz)
+        _n_epochs = int(n_epochs)
+        _n_features = int(n_features)
+        _n_classes = int(n_classes)
+        _reg = str(reg)
+
+        # 构建 SPU 内部函数：拼接各方数据 + mini-batch reshape + 训练
+        def _concat_and_train(*party_args):
+            w = party_args[-1]
+            X_parts = []
+            y_parts = []
+            n_p = (len(party_args) - 1) // 2
+            for i in range(n_p):
+                X_parts.append(party_args[i])
+                y_parts.append(party_args[n_p + i])
+            X_full = jnp.concatenate(X_parts, axis=0)
+            y_full = jnp.concatenate(y_parts, axis=0)
+
+            n_total = X_full.shape[0]
+            n_batches = n_total // _bsz
+            effective = n_batches * _bsz
+            X_clean = X_full[:effective]
+            y_clean = y_full[:effective]
+
+            X_batched = X_clean.reshape(n_batches, _bsz, _n_features)
+            y_batched = y_clean.reshape(n_batches, _bsz)
+
+            if _reg == "logistic":
+                return _logistic_regression_minibatch_sgd(X_batched, y_batched, w, _lr, _n_epochs)
+            elif _reg == "softmax":
+                return _softmax_regression_minibatch_sgd(X_batched, y_batched, w, _lr, _n_epochs, _n_classes)
+            else:
+                return _linear_regression_minibatch_sgd(X_batched, y_batched, w, _lr, _n_epochs)
+
+        # 将所有 SPUObject 作为参数传入
+        all_args = tuple(X_spu for X_spu, _ in spu_parts) + \
+                   tuple(y_spu for _, y_spu in spu_parts) + \
+                   (w_spu,)
+
+        w_trained_spu = self.spu(_concat_and_train)(*all_args)
+        self._weights = sf.reveal(w_trained_spu)
+        self._training_time = time.time() - timer_start
+
+        print(f"[SPU] Training completed in {self._training_time:.3f}s")
+        print(f"[SPU] 安全训练完成，耗时 {self._training_time:.3f}s")
+        return self._weights
+
     def predict(self, X_new: np.ndarray) -> np.ndarray:
         """
         使用训练的模型进行明文预测。

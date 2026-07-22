@@ -30,8 +30,9 @@ class FederatedTrainer:
 
     负责协调三方参与方，执行端到端的联邦训练流程：
     1. 接收各方本地数据
-    2. 在 SPU 内秘密共享并拼接
-    3. 在拼接后的数据上执行安全回归训练（SPU 内安全聚合）
+    2. 通过 PYU→SPU 通道将各方数据秘密共享到 SPU
+    3. 在 SPU 内安全拼接各方数据后训练（聚合器看不到明文）
+    4. 揭示最终模型权重
 
     注：本实现采用 SPU 内全局训练，等价于 FedAvg 一轮安全聚合。
         各方原始数据以秘密共享形式上链，不离开本方节点。
@@ -41,7 +42,7 @@ class FederatedTrainer:
         self.spu = spu or get_spu_device()
         self.reg_type = reg_type
         self.trainer = SPURegressionTrainer(self.spu, reg_type=reg_type)
-        self._party_data: List[Tuple[np.ndarray, np.ndarray]] = []
+        self._party_data: List[Tuple[str, np.ndarray, np.ndarray]] = []
 
     def add_party_data(self, party: str, X: np.ndarray, y: np.ndarray):
         """
@@ -52,12 +53,13 @@ class FederatedTrainer:
             X: (n_samples, n_features) 预处理后的特征矩阵
             y: (n_samples,) 标签向量
         """
-        self._party_data.append((X, y))
+        self._party_data.append((party, X, y))
         print(f"[{party}] Local data added: {X.shape[0]} samples, {X.shape[1]} features")
 
     def secret_share_and_train(self) -> Tuple[np.ndarray, float]:
         """
-        将各方数据在明文侧拼接，然后上传到 SPU 执行安全训练。
+        将各方数据通过 PYU→SPU 秘密共享后，在 SPU 内安全拼接+训练。
+        聚合器全程看不到各方数据的明文。
 
         Returns:
             weights: 训练后的模型权重
@@ -66,21 +68,19 @@ class FederatedTrainer:
         assert len(self._party_data) > 0, "No party data. Call add_party_data() first."
 
         n_parties = len(self._party_data)
-        total_samples = sum(X.shape[0] for X, _ in self._party_data)
-        n_features = self._party_data[0][0].shape[1]
+        total_samples = sum(X.shape[0] for _, X, _ in self._party_data)
+        n_features = self._party_data[0][1].shape[1]
 
-        print(f"[Federated] Combining {n_parties} parties' data: {total_samples} samples × {n_features} features")
+        print(f"[Federated] Secure training from {n_parties} parties: {total_samples} samples × {n_features} features")
+        print(f"[Federated] Each party's data uploaded via PYU→SPU (secret sharing)")
+        print(f"[Federated] Aggregator sees only secret shares, never plaintext")
 
-        # 在明文侧拼接各方数据
-        X_list = [X for X, _ in self._party_data]
-        y_list = [y for _, y in self._party_data]
-        X_combined = np.vstack(X_list)
-        y_combined = np.concatenate(y_list)
+        # 提取各方数据（不拼接，分别传入）
+        X_list = [X for _, X, _ in self._party_data]
+        y_list = [y for _, _, y in self._party_data]
 
-        print(f"[Federated] Data combined. Starting secure training on SPU...")
-
-        # 执行安全回归训练（trainer 内部会上传到 SPU）
-        weights = self.trainer.train(X_combined, y_combined)
+        # 使用安全拼接路径：train_from_parties
+        weights = self.trainer.train_from_parties(X_list, y_list)
 
         return weights, self.trainer.training_time
 

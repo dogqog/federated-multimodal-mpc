@@ -4,10 +4,14 @@
 
 本系统是一个基于 **SecretFlow（隐语）** 框架构建的隐私保护联邦计算环境，支持**文本+图像多模态数据**在**三方**之间的**安全联合计算**，覆盖**训练 → 优化 → 推理**全流程。
 
-内置三种回归/分类模型：
+**数据集定位**：
+- **ShareGPT4V（真多模态）**：每张图配 GPT-4V 生成的差异化文本描述，用于图文匹配二分类任务；多模态能力由此数据集承担。
+- **Food-101（多分类算法用例）**：图像单模态 + 常量提示词 "A photo of food."，仅用于演示 softmax 多分类能力，非多模态。
+
+**三种回归/分类模型**：
 - **线性回归**（Linear Regression）：连续值预测，MSE 损失
-- **二分类逻辑回归**（Logistic Regression）：sigmoid + BCE 损失
-- **Softmax 多分类回归**（Softmax Regression）：softmax + CCE 损失
+- **二分类逻辑回归**（Logistic Regression）：sigmoid + BCE 损失（ShareGPT4V 图文匹配，Hadamard 融合）
+- **Softmax 多分类回归**（Softmax Regression）：softmax + CCE 损失（Food-101 多分类用例，concat 融合）
 
 ---
 
@@ -24,8 +28,13 @@
 │  │ (文本+图像)     │   │ (文本+图像)     │  │ (文本+图像)     │ │
 │  │    ↓            │   │    ↓            │  │    ↓            │ │
 │  │ CLIP 编码       │   │ CLIP 编码       │  │ CLIP 编码       │ │
-│  │ PCA 降维        │   │ PCA 降维        │  │ PCA 降维        │ │
-│  │ 标准化          │   │ 标准化          │  │ 标准化          │ │
+│  │  ├ img → 512d   │   │  ├ img → 512d   │  │  ├ img → 512d   │ │
+│  │  └ txt → 512d   │   │  └ txt → 512d   │  │  └ txt → 512d   │ │
+│  │ 融合（按任务）   │   │ 融合（按任务）   │  │ 融合（按任务）   │ │
+│  │  ├ hadamard→512 │   │  ├ hadamard→512 │  │  ├ hadamard→512 │ │
+│  │  └ concat  →1024│   │  └ concat  →1024│  │  └ concat  →1024│ │
+│  │ PCA 降维 → 200   │   │ PCA 降维 → 200   │  │ PCA 降维 → 200   │ │
+│  │ 标准化           │   │ 标准化           │  │ 标准化           │ │
 │  │ 原始数据不出本地 │   │ 原始数据不出本地 │  │ 原始数据不出本地 │ │
 │  └────────────────┘   └────────────────┘  └────────────────┘ │
 │         │                   │                   │             │
@@ -38,13 +47,15 @@
 │         │   (明文设备)  │  (明文设备)  │ (明文设备) │             │
 │         ├───────────────┴────────────┴──────────┤             │
 │         │        SPU (安全处理单元)               │             │
-│         │     ABY3 — 三方秘密共享协议            │             │
+│         │     ABY3 + F2K-128 (FM128)            │             │
+│         │     fxp_fraction_bits=8 定点缩放        │             │
 │         │  ┌────────────────────────────────┐   │             │
-│         │  │  安全回归 (SGD on shares):     │   │             │
+│         │  │  安全回归 (mini-batch SGD):    │   │             │
 │         │  │  • linear:    Xw → MSE loss   │   │             │
 │         │  │  • logistic:  sigmoid→BCE     │   │             │
 │         │  │  • softmax:   softmax→CCE     │   │             │
-│         │  │  安全推理 (forward on shares)  │   │             │
+│         │  │  规模自适应 batch/epoch        │   │             │
+│         │  │  安全推理 (分批 forward)       │   │             │
 │         │  └────────────────────────────────┘   │             │
 │         └───────────────────────────────────────┘             │
 └──────────────────────────────────────────────────────────────┘
@@ -80,15 +91,21 @@
 - **模型**: `openai/clip-vit-base-patch32`
 - **图像编码**: 输出 512 维向量
 - **文本编码**: 输出 512 维向量
-- **拼接**: 1024 维多模态特征
+- **融合方式**（按任务选择）：
+  - **Hadamard 积 `hadamard`**（ShareGPT4V 默认）：`img ⊙ txt → 512 维`。线性模型 `w·(img⊙txt) = Σᵢ wᵢ·imgᵢ·txtᵢ` 是双线性形式，可表示图文对齐分数，让线性分类器能捕捉跨模态交互。
+  - **拼接 `concat`**（Food-101 用例）：`[img; txt] → 1024 维`。刻画各模态加性边际。
 - **冻结权重**: 不参与联邦训练，仅做推理
+- **缓存**: 编码结果按 `(dataset, max_samples, fusion)` 缓存到 `.cache/features/`，避免重复编码
+
+> **注**：Food-101 文本端为常量提示词 "A photo of food."（所有样本相同），任一融合方式下文本都不提供判别信息，故 Food-101 实际为图像单模态分类。
 
 ### 3.3 PCA 降维模块
 
-- **输入**: 1024 维 CLIP 特征
+- **输入**: 融合后特征（hadamard: 512 维；concat: 1024 维）
 - **输出**: 200 维降维特征
 - **方法**: sklearn.decomposition.PCA
 - **标准化**: sklearn.preprocessing.StandardScaler
+- **防泄漏**: PCA 只在训练集上拟合（`run_full_pipeline.py`），避免测试集信息泄漏
 
 ### 3.4 SPU 安全回归
 
@@ -102,22 +119,26 @@
 
 核心实现：
 
-- **算法**: 全批量梯度下降
+- **算法**: mini-batch SGD（按 batch 切分训练数据，逐批更新权重）
+- **规模自适应**（`run_full_pipeline.py`）：训练样本 ≥10 万时 `batch=1024, epochs≤2`；≥2 万时 `batch=512, epochs≤3`；否则 `batch=256`。防止大规模下 OOM/超时。
 - **梯度计算**: 在秘密共享值上安全计算
 - **迭代**: `jax.lax.fori_loop` 无分支循环
+- **安全拼接**: 三方数据通过 `train_from_parties` 在 SPU 内安全拼接（非明文合并）
 - **揭示**: `sf.reveal()` 安全揭示最终权重
 
 ### 3.5 超参数优化
 
-- **方法**: 网格搜索（明文参考数据）
-- **搜索空间**: 学习率 × 迭代次数（16 组合）
+- **方法**: 网格搜索（明文参考数据，不涉及隐私数据）
+- **搜索空间**: 学习率 [0.001, 0.005, 0.01, 0.05] × 迭代次数 [3, 5, 10] = **12 组合**
+- **大样本抽样**: 训练集 >2 万时在 2 万子集上搜索，避免全量 12 组合过慢
 - **评估指标**: MSE / R²（回归）/ Accuracy / F1（分类）
-- **定位**: 明文侧完成，不涉及隐私数据
+- **定位**: 明文侧完成，仅用于选超参
 
 ### 3.6 安全推理引擎
 
 - **模式 1**: 纯安全推理（特征+权重均在 SPU）
 - **模式 2**: 明文推理（本地快速预测）
+- **分批推理**: 测试集按 `chunk=8192` 分批送 SPU，避免大规模单次 matmul OOM
 - **前向**: 根据 `reg_type` 返回 logits / sigmoid / softmax / argmax
 
 ---
@@ -131,42 +152,45 @@
 步骤:
   1. 图像 → CLIP 编码 → 512 维向量
   2. 文本 → CLIP 编码 → 512 维向量
-  3. 拼接 → 1024 维向量
+  3. 融合（按任务选择 fusion）:
+     - hadamard: img ⊙ txt → 512 维（图文匹配，捕捉跨模态交互）
+     - concat:   [img; txt] → 1024 维（模态间信息互补）
   4. PCA 降维 → 200 维向量
   5. 标准化 → 均值为 0，方差为 1
 输出: (n_i, 200) 特征矩阵 + (n_i,) 标签向量
 安全: 原始数据不离开本地
 ```
 
-### Phase 2: 秘密共享上传
+### Phase 2: 秘密共享上传 + SPU 内安全拼接
 
 ```
 输入: 各方的明文特征矩阵和标签
 过程:
-  1. 每一方将数据转换为 numpy 数组
-  2. 调用 SPU 设备的 lambda 函数创建秘密共享
-  3. ABY3 协议将数据拆分为 3 份随机份额
-  4. 每方保留自己的份额
-输出: 三方各自持有的秘密共享份额
-安全: 单方份额不泄露任何原始信息
+  1. 每一方将数据通过 PYU → SPU 通道上传
+  2. ABY3 协议将数据拆分为 3 份随机份额，每方持有 2 份
+  3. SPU 内通过 train_from_parties 安全拼接三方数据（非明文合并）
+     - 聚合器全程只看到秘密共享份额，看不到明文
+输出: SPU 内持有的三方合并后秘密共享数据
+安全: 单方份额不泄露任何原始信息；聚合器不可见明文
 ```
 
 ### Phase 3: SPU 安全训练
 
 ```
-输入: 秘密共享的特征矩阵 X 和标签 y
+输入: SPU 内秘密共享的特征矩阵 X 和标签 y
 过程:
-  1. 明文侧合并三方数据（在 SPU 外）
-  2. 初始化权重（线性：随机；逻辑/Softmax：零）
-  3. 分类标签转为 int32 后上传
-  4. 循环迭代（使用 jax.lax.fori_loop）:
-     a. 根据 reg_type 计算预测:
-        linear:   pred = X @ w
-        logistic: pred = sigmoid(X @ w)
-        softmax:  pred = softmax(X @ W)
-     b. 计算误差: error = pred - target
-     c. 计算梯度: grad = X.T @ error / n
-     d. 更新权重: w = w - lr * grad
+  1. 权重初始化（线性：随机；逻辑/Softmax：零）
+  2. 分类标签转为 int32 后上传
+  3. 规模自适应选择 batch/epoch（大样本 batch=1024, epochs≤2）
+  4. mini-batch SGD 迭代（使用 jax.lax.fori_loop）:
+     a. 按 batch 切分训练数据
+     b. 根据 reg_type 计算预测:
+        linear:   pred = X_b @ w
+        logistic: pred = sigmoid(X_b @ w)
+        softmax:  pred = softmax(X_b @ W)
+     c. 计算误差: error = pred - target
+     d. 计算梯度: grad = X_b.T @ error / batch_size
+     e. 更新权重: w = w - lr * grad
   5. 收敛后输出最终权重（秘密共享形式）
 输出: 秘密共享的训练权重
 安全: 梯度在共享值上计算，不揭示原始数据
@@ -179,13 +203,16 @@
 过程:
   1. 新样本特征上传到 SPU（秘密共享）
   2. 权重加载到 SPU（秘密共享）
-  3. SPU 内计算:
-     linear:   y_pred = X @ w
-     logistic: y_pred = sigmoid(X @ w)
-     softmax:  y_pred = softmax(X @ W)
-  4. 揭示预测结果
+  3. 分批推理（chunk=8192，避免大规模单次 matmul OOM）:
+     for chunk in test_batches:
+       SPU 内计算:
+         linear:   y_pred = X_chunk @ w
+         logistic: y_pred = sigmoid(X_chunk @ w)
+         softmax:  y_pred = softmax(X_chunk @ W)
+       揭示该批预测结果
+  4. 拼接所有批次的预测
 输出: 明文预测值（或离散类别）
-安全: 新样本原始特征不泄露
+安全: 新样本原始特征不泄露；只揭示最终预测值
 ```
 
 ---
@@ -201,8 +228,11 @@
 | 腐败阈值 | 最多 1 方（t=1, n=3）|
 | 安全模型 | 半诚实 (semi-honest) |
 | 秘密共享 | 复制秘密共享 (Replicated Secret Sharing) |
-| 有限域 | F2K-128 (128-bit binary field, field=3) |
+| 有限域 | F2K-128（SPU 枚举 `FM128`，field=3，128-bit 环 Z/2^128）|
+| 定点缩放 | `fxp_fraction_bits=8`（x → round(x·2^8) mod 2^128，算完 ÷2^8 还原）|
 | 安全参数 λ | ≥ 128 bit |
+
+> **注**：SPU 中 `FM128` 枚举值即为 F2K-128（128-bit 二进制环），并非素数域。`protocol=ABY3` + `field=FM128` 通过显式 `runtime_config` 配置（见 [config/sf_config.py](../config/sf_config.py)）。
 
 ### 5.2 数据隐私保证
 

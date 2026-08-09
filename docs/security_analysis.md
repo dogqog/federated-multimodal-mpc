@@ -80,19 +80,28 @@ $$
 
 ## 4. SPU 配置验证
 
-在 [config/sf_config.py](config/sf_config.py) 中配置了 SPU 设备：
+在 [config/sf_config.py](../config/sf_config.py) 中**显式配置**了 SPU 的运行时参数（不依赖隐式默认），确保 F2K-128 与定点缩放在代码层面落地：
 
 ```python
-def get_spu_config():
-    return {
-        "cluster": get_cluster_config(),
-        "link": {"connect_retry_times": 60, "connect_retry_interval_ms": 1000},
+def get_cluster_config():
+    runtime_config = {
+        "protocol": spu.spu_pb2.ABY3,        # 3 方诚实大多数复制秘密共享
+        "field": spu.spu_pb2.FM128,          # field=3 = F2K-128，128-bit 环 Z/2^128
+        "fxp_fraction_bits": 8,             # 定点缩放因子：x → round(x·2^8) mod 2^128
     }
+    return cluster_def(parties=PARTIES, runtime_config=runtime_config)
 ```
 
-SPU 默认使用 **F2K-128**（128-bit binary field, field=3），直接满足 λ ≥ 128 bit 要求。
+**字段说明**：
+- `field = spu.spu_pb2.FM128`（枚举值 3）：对应 F2K-128，即 128-bit 二进制环 Z/2^128。任意数值取模 2^128 装入 128 位容器；攻击者拿到 2 个碎片，恢复第 3 份需穷举 2^128 种可能。
+- `fxp_fraction_bits = 8`：定点缩放因子。浮点数在本地编码为 `round(x · 2^8)` 后入环参与运算，运算结果除以 2^8 还原（即"乘缩放因子、算完除回"的三方约定）。
 
-安全参数自动验证代码见 [src/security/params.py](src/security/params.py)。
+启动 SPU 时会打印实际生效配置，便于核对：
+```
+[SPU] runtime_config: protocol=3 (ABY3), field=3 (FM128=F2K-128), fxp_fraction_bits=8
+```
+
+安全参数自动验证代码见 [src/security/params.py](../src/security/params.py)。
 
 ---
 

@@ -52,7 +52,7 @@ class SPUInferenceEngine:
         print(f"[Inference] Weights loaded to SPU: {weights.shape}")
 
     def predict_secure(
-        self, X_new: np.ndarray, reveal_to: str = "alice"
+        self, X_new: np.ndarray, reveal_to: str = "alice", batch_size: int = 8192
     ) -> np.ndarray:
         """
         对新样本执行安全推理（返回连续值）。
@@ -72,9 +72,7 @@ class SPUInferenceEngine:
         if self._weights_spu is None:
             raise ValueError("Weights not loaded. Call load_weights_secure() first.")
 
-        print(f"[Inference] Secure prediction on {X_new.shape[0]} samples...")
-
-        X_spu = self.spu(lambda x: jnp.array(x.astype(np.float64)))(X_new)
+        print(f"[Inference] Secure prediction on {X_new.shape[0]} samples (chunk={batch_size})...")
 
         # reg_type 通过闭包捕获（Python 字符串常量，不进入 SPU 参数）
         _reg_type = self.reg_type
@@ -87,13 +85,17 @@ class SPUInferenceEngine:
                 return jax.nn.softmax(logits, axis=1)
             return logits
 
-        y_pred_spu = self.spu(_predict_fn)(X_spu, self._weights_spu)
-
-        y_pred = sf.reveal(y_pred_spu)
-        return y_pred
+        # 分批推理：避免一次性把全部样本塞进 SPU 做超大 matmul 导致内存峰值过高 / actor OOM
+        preds = []
+        for i in range(0, X_new.shape[0], batch_size):
+            chunk = X_new[i : i + batch_size]
+            X_spu = self.spu(lambda x: jnp.array(x.astype(np.float64)))(chunk)
+            y_chunk = self.spu(_predict_fn)(X_spu, self._weights_spu)
+            preds.append(sf.reveal(y_chunk))
+        return np.concatenate(preds, axis=0)
 
     def predict_class_secure(
-        self, X_new: np.ndarray, reveal_to: str = "alice"
+        self, X_new: np.ndarray, reveal_to: str = "alice", batch_size: int = 8192
     ) -> np.ndarray:
         """
         对新样本执行安全推理（返回离散类别）。
@@ -112,9 +114,7 @@ class SPUInferenceEngine:
         if self._weights_spu is None:
             raise ValueError("Weights not loaded. Call load_weights_secure() first.")
 
-        print(f"[Inference] Secure class prediction on {X_new.shape[0]} samples...")
-
-        X_spu = self.spu(lambda x: jnp.array(x.astype(np.float64)))(X_new)
+        print(f"[Inference] Secure class prediction on {X_new.shape[0]} samples (chunk={batch_size})...")
 
         _reg_type = self.reg_type
 
@@ -126,9 +126,14 @@ class SPUInferenceEngine:
                 return jnp.argmax(jax.nn.softmax(logits, axis=1), axis=1)
             return logits
 
-        y_class_spu = self.spu(_predict_class_fn)(X_spu, self._weights_spu)
-
-        return sf.reveal(y_class_spu)
+        # 分批推理：避免一次性把全部样本塞进 SPU 做超大 matmul 导致内存峰值过高 / actor OOM
+        preds = []
+        for i in range(0, X_new.shape[0], batch_size):
+            chunk = X_new[i : i + batch_size]
+            X_spu = self.spu(lambda x: jnp.array(x.astype(np.float64)))(chunk)
+            y_chunk = self.spu(_predict_class_fn)(X_spu, self._weights_spu)
+            preds.append(sf.reveal(y_chunk))
+        return np.concatenate(preds, axis=0)
 
     def predict_local(self, X_new: np.ndarray, weights: np.ndarray) -> np.ndarray:
         """
